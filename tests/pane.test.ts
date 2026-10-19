@@ -100,7 +100,7 @@ test('idle from the start: session age, context, limits and the cache with no tu
   expect(await ui.find({ type: 'Text', text: /resets 2h 10m/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^\s+34%$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /cache —/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /\$1\.23 spent this session/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\$1\.23 · 0$/ })).toBeDefined()
   expect(await ui.find({ key: 'sec-agents' })).toBeUndefined()
   expect(await texts(ui)).toContain('no tool calls yet')
   await ui.unmount()
@@ -135,9 +135,13 @@ test('a turn shows its task, then its time, speed estimate and tokens when it en
   expect(await ui.find({ type: 'Text', text: /^done$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^last 0:42$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /answered in 0:42/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /output\s+800\s+800/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /cached\s+52k\s+52k/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /total\s+54k\s+54k/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^out 800$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^written 2\.0k$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /read 50k/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\$1\.23 · 54k$/ })).toBeDefined()
+  // The turn's row in the ledger: no step was seen, so the turn's own sum stands on its one task.
+  expect(await ui.find({ key: 'turn-t1' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\s+54k$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /Fable 5\.1/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /cache 1h 00m/ })).toBeDefined()
 
@@ -278,17 +282,17 @@ test('sections fold from their header and the compact button folds them all', as
   await ui.redraw()
   // Folded, the header's right side carries the task instead of the body.
   expect(await ui.find({ type: 'Text', text: /^create a mod for the CLI$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /output\s+/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^out 0$/ })).toBeDefined()
 
   await ui.press({ key: 'compact' })
   await ui.redraw()
-  expect(await ui.find({ type: 'Text', text: /output\s+/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^out 0$/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /^38%$/ })).toBeDefined()
   expect(await ui.find({ key: 'sec-activity' })).toBeDefined()
 
   await ui.press({ key: 'compact' })
   await ui.redraw()
-  expect(await ui.find({ type: 'Text', text: /output\s+/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^out 0$/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -320,6 +324,53 @@ test('the project name heads the pane in big letters, as text where short, and f
   await ui.unmount()
 })
 
+test('the prompt is read into tasks, listed as bullets and ticked off as the agent gets them done', async ($, on) => {
+  const clock = mock.clock(on, { now: START })
+  world(on)
+  on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: 'ok', stderr: '', interrupted: false, isImage: false }, isError: undefined }))
+  const asked: string[] = []
+  on('model.complete', (_$, e) => {
+    asked.push(e.prompt)
+    const text = e.prompt.startsWith('Tasks:')
+      ? JSON.stringify({ done: e.prompt.includes('banner is in') ? [1] : [] })
+      : JSON.stringify({ summary: 'Banner and icons for the pane', tasks: ['Add the project banner', 'Fix the activity icons'] })
+    return {
+      value: { isAnswered: true as const, text, usage: { input_tokens: 300, output_tokens: 40, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+    }
+  })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'add a banner with the project name on top, and fix the icons in the activity section', turnId: 't1' })
+  await clock.settle()
+  const ui = await $.ui.mount(MOUNT)
+  expect(asked.length).toBe(1)
+  expect(asked[0]).toContain('add a banner with the project name')
+  expect(await ui.find({ type: 'Text', text: /^Banner and icons for the pane$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Add the project banner$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Fix the activity icons$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^0\/2 done$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^✓ $/ })).toBeUndefined()
+
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'u1', command: 'ls', description: 'List files' })
+  await $.turn.complete({
+    turnId: 't1',
+    answer: 'The banner is in. The icons need a font I could not find.',
+    durationMs: 42_000,
+    isAborted: false,
+    reason: 'answer',
+    usage: USAGE,
+  })
+  await clock.settle()
+  await ui.redraw()
+  expect(await ui.find({ type: 'Text', text: /^1\/2 done$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^✓ $/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^○ $/ })).toBeDefined()
+  // The judge saw the tool call and the answer.
+  const last = asked[asked.length - 1] ?? ''
+  expect(last).toContain('Bash: List files')
+  expect(last).toContain('banner is in')
+  await ui.unmount()
+})
+
 test('a short pane spells the project name as bold text instead of the banner', async ($, on) => {
   mock.clock(on, { now: START })
   world(on)
@@ -327,5 +378,110 @@ test('a short pane spells the project name as bold text instead of the banner', 
   const ui = await $.ui.mount({ ...MOUNT, props: { ...PANE_PROPS, scroll: { offset: 0, bodyRows: 14 } } })
   expect(await ui.find({ type: 'Raster', key: 'project' })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /^WORK$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+const BLOCKS_JSON = JSON.stringify({
+  blocks: [
+    {
+      id: '2026-10-19T19:00:00.000Z',
+      startTime: '2026-10-19T19:00:00.000Z',
+      endTime: '2026-10-20T00:00:00.000Z',
+      isActive: true,
+      tokenCounts: { inputTokens: 1612, outputTokens: 77941, cacheCreationInputTokens: 458567, cacheReadInputTokens: 10275849 },
+      costUSD: 11.672901,
+      models: ['claude-fable-5-1'],
+      burnRate: { tokensPerMinute: 166631.7, tokensPerMinuteForIndicator: 1225.8, costPerHour: 10.79 },
+      projection: { totalTokens: 48605516, totalCost: 52.47, remainingMinutes: 227 },
+    },
+  ],
+})
+const DAILY_JSON = (date: string) =>
+  JSON.stringify({
+    daily: [{ date, totalTokens: 40995357, totalCost: 54.64, modelBreakdowns: [{ modelName: 'claude-fable-5-1', inputTokens: 1, outputTokens: 1, cacheCreationTokens: 1, cacheReadTokens: 1, cost: 53.4 }] }],
+  })
+
+test("USAGE lists the turn's tasks with what they spent, unfolds a task to its agent, and carries ccusage's block", async ($, on) => {
+  const clock = mock.clock(on, { now: START })
+  world(on)
+  mock.env(on, { HOME: '/home/me' })
+  const ran: string[][] = []
+  on('fs.exists', (_$, e) => ({ value: e.path.endsWith('/dist/index.js') }))
+  on('fs.read', () => ({ value: '{"version":"15.3.1"}' }))
+  on('process.run', (_$, e) => {
+    ran.push([...e.argv])
+    const isBlocks = e.argv.includes('blocks')
+    const day = e.argv[e.argv.indexOf('--since') + 1] ?? ''
+    const date = `${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6, 8)}`
+    return { value: { exitCode: 0, stdout: isBlocks ? BLOCKS_JSON : DAILY_JSON(date), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: 'ok', stderr: '', interrupted: false, isImage: false }, isError: undefined }))
+  on('model.complete', (_$, e) => {
+    const text = e.prompt.startsWith('Tasks:')
+      ? JSON.stringify({ done: e.prompt.includes('banner is in') ? [1] : [] })
+      : JSON.stringify({ summary: 'Banner and icons for the pane', tasks: ['Add the project banner', 'Fix the activity icons'] })
+    return {
+      value: { isAnswered: true as const, text, usage: { input_tokens: 300, output_tokens: 40, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+    }
+  })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  // The first reading came at the session's start: both reports, offline, from the default clone.
+  expect(ran.length).toBe(2)
+  expect(ran[0]?.[1]).toBe('/home/me/.claude/tools/ccusage/dist/index.js')
+  expect(ran.every(argv => argv.includes('--offline'))).toBe(true)
+
+  await $.turn.start({ text: 'add a banner with the project name on top, and fix the icons in the activity section', turnId: 't1' })
+  await clock.settle()
+  const ui = await $.ui.mount(MOUNT)
+  // The running turn is open under USAGE: its summary heads the list, its tasks beneath it.
+  expect(await ui.find({ key: 'turn-t1' })).toBeDefined()
+  expect(await ui.find({ key: 'task-t1-0' })).toBeDefined()
+  expect(await ui.find({ key: 'task-t1-1' })).toBeDefined()
+  expect(await ui.find({ key: 'row-agent-t1-0-0' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /5h block/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^1\.2k tok\/min$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /\$11\.7 so far · ~\$52\.5 by \d\d:\d\d · 3h 47m left/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^today {2}\$54\.6 · 41\.00M · Fable 5\.1 98% · ccusage 15\.3\.1$/ })).toBeDefined()
+
+  // An agent started now is filed under the task at hand, the first.
+  await $.agent.spawn({
+    tool_use_id: 'u9',
+    prompt: 'search the mods folder',
+    description: 'Search for mods',
+    subagentType: 'Explore',
+    provider: { plugin: 'engine', tier: 'core' },
+    parentModel: 'claude-fable-5-1',
+    background: false,
+    fork: false,
+  })
+  await $.turn.complete({ turnId: 'a1-t1', agentId: 'a1', answer: 'found', durationMs: 3_000, isAborted: false, reason: 'answer', usage: USAGE })
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'u1', command: 'ls', description: 'List files' })
+  await $.turn.complete({
+    turnId: 't1',
+    answer: 'The banner is in. The icons need a font I could not find.',
+    durationMs: 42_000,
+    isAborted: false,
+    reason: 'answer',
+    usage: USAGE,
+  })
+  await clock.settle()
+  await ui.redraw()
+  // The first task holds the turn's own 54k and the agent's 54k; the second got nothing.
+  expect(await ui.find({ type: 'Text', text: /^\s+108k$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Add the project banner$/ })).toBeDefined()
+
+  await ui.press({ key: 'task-t1-0' })
+  await ui.redraw()
+  expect(await ui.find({ key: 'row-agent-t1-0-0' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^1 step · 1 call · 1× Bash$/ })).toBeDefined()
+  await ui.press({ key: 'task-t1-0' })
+  await ui.redraw()
+  expect(await ui.find({ key: 'row-agent-t1-0-0' })).toBeUndefined()
+
+  // Folding the turn hides its tasks.
+  await ui.press({ key: 'turn-t1' })
+  await ui.redraw()
+  expect(await ui.find({ key: 'task-t1-0' })).toBeUndefined()
   await ui.unmount()
 })

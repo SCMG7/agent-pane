@@ -89,6 +89,8 @@ export type Glyphs = {
   closed: string
   done: string
   failed: string
+  /** A task not yet done. */
+  todo: string
   running: string
   rule: string
   fill: string
@@ -110,6 +112,7 @@ export const PLAIN: Glyphs = {
   closed: '▸',
   done: '✓',
   failed: '✗',
+  todo: '○',
   running: '●',
   rule: '─',
   fill: '━',
@@ -137,6 +140,7 @@ export const NERD: Glyphs = {
   closed: cp(0xf0da), // caret-right
   done: cp(0xf00c), // check
   failed: cp(0xf00d), // times
+  todo: cp(0xf10c), // circle-o
   kinds: {
     shell: cp(0xf120), // terminal
     read: cp(0xf0f6), // file-text-o

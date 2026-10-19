@@ -116,6 +116,107 @@ export type Place = {
   cwd: string
 }
 
+/** One thing the prompt asked for, as the task list has it. */
+export type TaskItem = { text: string; done: boolean }
+
+/** The prompt read into tasks by a small model, and which of them are done. */
+export type Plan = {
+  /** The turn the list is for; null before a turn. */
+  turnId: string | null
+  /** What the prompt asks for, in one line. */
+  summary: string
+  items: TaskItem[]
+  /** none: no list this turn; reading: the model reads the prompt; ready; failed: the raw prompt stands in. */
+  status: 'none' | 'reading' | 'ready' | 'failed'
+  /** When tasks were last checked off, in clock milliseconds; null before. */
+  checkedAt: number | null
+}
+
+/** One subagent's spending, under the task it was started for. */
+export type AgentSpend = {
+  id: string
+  type: string
+  description: string
+  /** Tokens its requests used, every kind summed. */
+  tokens: number
+  costUsd: number
+  state: RunState
+}
+
+/** One task of a turn and what was spent while it was the task at hand. */
+export type TaskSpend = {
+  text: string
+  done: boolean
+  /** The main loop's own tokens while this task was at hand; the agents' are on their rows. */
+  usage: Usage
+  costUsd: number
+  /** Model requests of the main loop. */
+  steps: number
+  toolCalls: number
+  /** Tool calls by the feed's word for the tool: `Edit: 3`. */
+  tools: Record<string, number>
+  agents: AgentSpend[]
+}
+
+/** One turn's spending, its tasks beneath; the ledger keeps the last few turns. */
+export type TurnSpend = {
+  turnId: string
+  /** The prompt's first line, or the small model's summary once it has read the prompt. */
+  summary: string
+  startedAt: number
+  endedAt: number | null
+  /** How the turn ended; null while it runs. */
+  outcome: 'answer' | 'aborted' | 'error' | null
+  /** The tasks are the small model's list; else the prompt stands as the one task. */
+  isPlanned: boolean
+  tasks: TaskSpend[]
+}
+
+/** The active five-hour block as ccusage reads it off the transcripts on disk. */
+export type Block = {
+  startedAt: number
+  endsAt: number
+  /** Every token kind summed. */
+  tokens: number
+  costUsd: number
+  /** Tokens a minute, cache reads and writes left out: ccusage's burn-rate indicator. */
+  tokensPerMinute: number
+  costPerHour: number
+  /** What the block comes to at this pace. */
+  projectedCostUsd: number
+  remainingMinutes: number
+  models: string[]
+}
+
+/** One day's figures as ccusage reads them, per model. */
+export type Day = { tokens: number; costUsd: number; models: { model: string; tokens: number; costUsd: number }[] }
+
+/** The last ccusage reading. */
+export type Ccusage = {
+  /** When it was read, in clock milliseconds; null before a reading. */
+  at: number | null
+  /** off: not configured; missing: no build at the path; reading: a run is in flight; ready; failed: it ran and errored. */
+  status: 'off' | 'missing' | 'reading' | 'ready' | 'failed'
+  /** The clone's version, from its package.json. */
+  version: string | null
+  /** Where the build was looked for. */
+  path: string
+  block: Block | null
+  today: Day | null
+  error: string | null
+}
+
+/** The USAGE section's ledger: the last turns' spending and the ccusage reading. */
+export type Spend = { turns: TurnSpend[]; ccusage: Ccusage }
+
+/** What the person has unfolded under USAGE; the session's. */
+export type UsageView = {
+  /** The turns whose tasks show. */
+  openTurns: string[]
+  /** `turnId:index` of the tasks whose detail shows. */
+  openTasks: string[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'agent-pane': {
@@ -127,6 +228,9 @@ declare module 'claude-code' {
       meter: Meter
       panel: Panel
       place: Place
+      plan: Plan
+      spend: Spend
+      usageView: UsageView
     }
   }
 }

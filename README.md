@@ -1,10 +1,13 @@
 # agent-pane
 
 An IDE-style side pane for Claude Code. It shows the project you are in, what
-the agent is doing right now, how long the turn has taken against a running
-estimate, the context window and its distance to compaction, token usage and
-cost, rate limits with the prompt-cache countdown, the subagents at work, and a
-live feed of tool calls, in sections you can fold.
+the agent is doing right now, your prompt read into a task list that gets
+ticked off as the turn goes, how long the turn has taken against a running
+estimate, the context window and its distance to compaction, a usage ledger
+of each turn's tasks and the subagents started for them with their tokens and
+cost (and the five-hour block as [ccusage](https://github.com/ryoppippi/ccusage)
+reads it off the transcripts), rate limits with the prompt-cache countdown, the
+subagents at work, and a live feed of tool calls, in sections you can fold.
 
 ```
  █   ██ ███ █  █ ███     ██   █  █  █ ███
@@ -19,13 +22,24 @@ live feed of tool calls, in sections you can fold.
   ▀▄▄▄▄▄▄▀     step 3 · 4 tool calls
    ▀ ▀ ▀ ▀     ⠋ editing hooks/register.tsx
                $0.12 this turn · $1.23 total
-▾ TASK                                   
-  refactor the side panel
+▾ TASK                                  1/2 done
+  Banner and icons for the pane
+  ✓ Add the project banner
+  ○ Fix the activity icons
 ▾ TURN                             0:42 / ~1:05
   ━━━━━━━━━━━━━━━━━━━━━━━━━━──────   38 tok/s
 ▾ CONTEXT                                   38%
   ━━━━━━━━━━━━━━━━━━━━━━━━━━──────  76k / 200k
-▾ USAGE                                    $1.23
+▾ USAGE                              $1.23 · 312k
+  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  out 12k · in 5k · written 20k · read 275k
+  ▾ ⠋ Banner and icons for the pane    54k  $0.63
+    ▸ ✓ Add the project banner         41k  $0.52
+    ▸ ⠋ Fix the activity icons         13k  $0.11
+  ▸ ✓ 22:58  Add a banner              48k  $0.55
+  5h block  1.2k tok/min · $10.8/h · 10.8M
+    $11.7 so far · ~$52.5 by 00:00 · 3h 47m left
+  today  $54.6 · 41.00M · Fable 5.1 98% · ccusage 15.3.1
 ▾ LIMITS                            cache 47m
 ▾ AGENTS                               1 running
 ▾ ACTIVITY                              1 running
@@ -62,8 +76,9 @@ and seats itself at your first prompt; `/agent-pane` opens it at any width.
 | `/agent-pane reset`    | Forget the saved layout                        |
 
 Click a section header to fold it; the layout is remembered across sessions.
-With the pane focused, `c` toggles compact, `r` re-reads the usage figures and
-`x` clears the activity feed.
+With the pane focused, `c` toggles compact, `r` re-reads the usage figures
+(and runs ccusage again) and `x` clears the activity feed. Under USAGE, click
+a turn to fold or unfold its tasks and a task to see what it spent in detail.
 
 ## Options
 
@@ -74,6 +89,65 @@ Set in `/config` under the plugin's name.
 | `glyphs` | `auto`, `nerd`, `plain`  | Nerd Font pictograms when such a font is installed, or Unicode only |
 | `avatar` | `on`, `off`              | Draw the pixel Clawd at the top when there is room               |
 | `start`  | `on`, `off`              | Open the pane when a session starts                              |
+| `tasks`  | `on`, `off`              | Read each prompt into a task list and tick tasks off (see below) |
+| `ccusage` | a path, empty, `off`    | Where a built ccusage clone stands; empty for `~/.claude/tools/ccusage` (see below) |
+
+### The task list
+
+With `tasks` on, each prompt goes to a small, fast model (Haiku, low effort)
+that answers with a one-line summary and the tasks it asks for. They appear
+under TASK as bullets; a single request is one line. While the turn runs, at
+most every 15 seconds and only when something new happened, the same model
+gets the list and a log of tool calls and what the agent said, and names the
+tasks that are finished; those get a green check. A last check runs on the
+answer, so a task the agent said it could not do stays open. The calls cost a
+fraction of a cent each; `tasks: off` keeps TASK as the prompt's first line.
+
+### The usage ledger
+
+USAGE opens with the session's token mix as one stacked bar (output, input,
+cache written, cache read) and its legend, then a ledger of the last eight
+turns, newest first. Each turn's row carries its summary, its tokens and its
+cost; the running turn is unfolded, past turns fold to one line, and a click
+toggles either. Under a turn stand its tasks, the same list TASK shows, each
+with what was spent while it was the task at hand: the main loop's model
+requests go to the first task not yet ticked, and so do the tool calls and
+the subagents started meanwhile. Once the judge ticks a task, the spending
+moves on to the next. A click on a task shows the detail: its steps and tool
+calls by name, then each subagent started for it with its own tokens and cost.
+With `tasks: off`, or before the small model has answered, the prompt stands
+as the turn's one task and its detail sits straight under the turn's row.
+
+Tokens come from the engine's own usage reports per request; cost is estimated
+at list prices, as it is for the agents. The attribution to tasks is the
+pane's reading of the turn, as good as the judge's timing: a step that lands
+between a task's completion and its tick goes to that task.
+
+### ccusage
+
+The last lines of USAGE come from [ccusage](https://github.com/ryoppippi/ccusage),
+which reads every transcript under `~/.claude/projects` and prices it with
+LiteLLM's model list: the active five-hour block with its burn rate (tokens a
+minute, cache traffic left out, in ccusage's own green, amber and red bands),
+cost an hour, what the block comes to at this pace and when it ends, and
+today's total with the dearest model's share. The pane runs ccusage when the
+session starts, when a turn ends (at most every 20 seconds) and on refresh,
+offline, so no network is touched; a run takes a few seconds on a long history
+and never holds the pane.
+
+The pane looks for a built clone at `~/.claude/tools/ccusage` unless the
+`ccusage` option names another path; `off` leaves the transcripts unread. To
+set one up:
+
+```
+git clone https://github.com/robKitson/ccusage ~/.claude/tools/ccusage
+cd ~/.claude/tools/ccusage && bun install --frozen-lockfile && bun run build
+```
+
+That fork is upstream ccusage 15.3.1 to the byte, a single package whose build
+lands at `dist/index.js`. The build bakes the model prices in; rebuild to
+refresh them. Newer upstream releases are a monorepo: build them and point
+the `ccusage` option at the folder holding `dist/index.js`, `apps/ccusage`.
 
 The pixel art (the project name, Clawd, the agent crabs) is drawn with
 half-block characters, which every terminal font has. The small pictograms in

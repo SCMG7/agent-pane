@@ -1,9 +1,16 @@
 {
   "name": "agent-pane",
-  "version": "0.2.0",
-  "description": "An IDE-style side pane for Claude Code: the agent's avatar and live activity, turn time with an estimate, context, usage, limits, the prompt-cache countdown and subagents, in collapsible sections.",
-  "author": { "name": "martyg" },
-  "keywords": ["mod", "pane", "agent", "status"],
+  "version": "0.3.0",
+  "description": "An IDE-style side pane for Claude Code: the agent's avatar and live activity, turn time with an estimate, context, a usage ledger of each turn's tasks and subagents with their tokens and cost (plus ccusage's five-hour block), limits, the prompt-cache countdown and subagents, in collapsible sections.",
+  "author": {
+    "name": "martyg"
+  },
+  "keywords": [
+    "mod",
+    "pane",
+    "agent",
+    "status"
+  ],
   "types": "./types/index.d.ts",
   "userConfig": {
     "glyphs": {
@@ -11,21 +18,47 @@
       "title": "Glyphs",
       "description": "Icon set: auto uses Nerd Font icons when such a font is installed here; plain uses Unicode only.",
       "default": "auto",
-      "options": ["auto", "nerd", "plain"]
+      "options": [
+        "auto",
+        "nerd",
+        "plain"
+      ]
     },
     "avatar": {
       "type": "string",
       "title": "Avatar",
       "description": "on: the robot face draws at the top of the pane when there is room. off: a two-line head instead.",
       "default": "on",
-      "options": ["on", "off"]
+      "options": [
+        "on",
+        "off"
+      ]
     },
     "start": {
       "type": "string",
       "title": "Open at start",
       "description": "on: the pane opens when a session starts and seats itself at your first prompt. off: it stays closed until you run /agent-pane.",
       "default": "on",
-      "options": ["on", "off"]
+      "options": [
+        "on",
+        "off"
+      ]
+    },
+    "tasks": {
+      "type": "string",
+      "title": "Task list",
+      "description": "on: a small, cheap model call reads each prompt into a task list under TASK and ticks tasks off as the turn gets them done. off: TASK shows the prompt's first line.",
+      "default": "on",
+      "options": [
+        "on",
+        "off"
+      ]
+    },
+    "ccusage": {
+      "type": "string",
+      "title": "ccusage clone",
+      "description": "Where a built clone of ccusage stands (its dist/index.js is run to read the five-hour block and today's totals off the transcripts): a path, ~ allowed; empty for ~/.claude/tools/ccusage; off to leave the transcripts unread.",
+      "default": ""
     }
   }
 }
