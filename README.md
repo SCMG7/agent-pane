@@ -41,6 +41,13 @@ subagents at work, and a live feed of tool calls, in sections you can fold.
     $11.7 so far · ~$52.5 by 00:00 · 3h 47m left
   today  $54.6 · 41.00M · Fable 5.1 98% · ccusage 15.3.1
 ▾ LIMITS                            cache 47m
+▾ REPORTING                        $48.2 · 6h 14m
+  total time  6h 14m · 97 turns · avg 3:51
+  total cost  $48.2 · $0.50/turn
+  tokens      61.40M · 410k out · 2.10M by agents
+  tool calls  1204 · 31 agents
+  today       $6.10 · 52m · 14 turns
+  since       Dec 10 · 9 sessions · 4 days
 ▾ AGENTS                               1 running
 ▾ ACTIVITY                              1 running
   ⠋  Edit  hooks/register.tsx               0.3s
@@ -74,6 +81,14 @@ and seats itself at your first prompt; `/agent-pane` opens it at any width.
 | `/agent-pane expand`   | Unfold them                                    |
 | `/agent-pane close`    | Close the pane                                 |
 | `/agent-pane reset`    | Forget the saved layout                        |
+| `/agent-pane reset-report` | Start the project's report over from now   |
+
+REPORTING is the project's running total over every session: the time the
+agent spent working (the turns' lengths summed), cost, tokens, tool calls,
+subagents, today's share, and since when. It is kept in the mod's store, one
+tally per directory a session is started in, so it is there each time you open
+the project. Counting starts the first time a version with REPORTING opens in
+the project; earlier sessions are not read back.
 
 Click a section header to fold it; the layout is remembered across sessions.
 With the pane focused, `c` toggles compact, `r` re-reads the usage figures

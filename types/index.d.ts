@@ -97,7 +97,65 @@ export type Meter = {
   cacheExpiresAt: number | null
 }
 
-export type SectionId = 'task' | 'turn' | 'context' | 'usage' | 'limits' | 'agents' | 'activity'
+export type SectionId = 'task' | 'turn' | 'context' | 'usage' | 'limits' | 'reporting' | 'agents' | 'activity'
+
+/** One day's share of a project's tally. */
+export type DayTotals = {
+  /** `YYYY-MM-DD` in local time; empty before any activity. */
+  day: string
+  turns: number
+  timeMs: number
+  costUsd: number
+}
+
+/** What a project has come to over every session since the pane first opened in it; kept in the store, one key a project. */
+export type ProjectReport = {
+  /** When the pane first opened in the project, in clock milliseconds. */
+  since: number
+  sessions: number
+  /** Days that saw any activity. */
+  days: number
+  turns: number
+  /** Time the agent spent working: the turns' lengths summed. */
+  timeMs: number
+  costUsd: number
+  /** The main loop's tokens. */
+  usage: Usage
+  /** The subagents' tokens, every kind summed. */
+  agentTokens: number
+  /** The main loop's tool calls. */
+  toolCalls: number
+  /** Subagents started. */
+  agents: number
+  today: DayTotals
+}
+
+/** What this session has added to the project's tally since the last write to the store. */
+export type Delta = {
+  sessions: number
+  turns: number
+  timeMs: number
+  /** Cost already settled against a reading (a write that did not land puts it back here). */
+  costUsd: number
+  /** Cost estimated from tokens at list prices, used where the engine gives no cost reading. */
+  estUsd: number
+  usage: Usage
+  agentTokens: number
+  toolCalls: number
+  agents: number
+}
+
+/** The REPORTING section's state: the project's tally as last read, and this session's part not yet written. */
+export type Report = {
+  /** The project the tally is for; empty before session.start. */
+  cwd: string
+  project: ProjectReport | null
+  pending: Delta
+  /** The session's cost reading up to which the tally has it; null before a reading. */
+  baseUsd: number | null
+  /** This session is in the project's session count. */
+  isCounted: boolean
+}
 
 /** How the person has arranged the pane; kept across sessions in the store. */
 export type Panel = {
@@ -231,6 +289,7 @@ declare module 'claude-code' {
       plan: Plan
       spend: Spend
       usageView: UsageView
+      report: Report
     }
   }
 }

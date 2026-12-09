@@ -33,8 +33,8 @@ const SUMMARY = [{ role: 'user' as const, text: 'summary of the conversation so 
 const RESETS_AT = new Date(START + 5_000 + 2 * 3_600_000 + 10 * 60_000).toISOString()
 
 /** The world beneath the plugin: what the engine would answer. */
-function world(on: On, context = { tokens: 76_000, threshold: 180_000 }) {
-  mock.store(on)
+function world(on: On, context = { tokens: 76_000, threshold: 180_000 }, entries: Record<string, unknown> = {}, cost = { usd: 1.23 }) {
+  mock.store(on, entries)
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
@@ -74,7 +74,7 @@ function world(on: On, context = { tokens: 76_000, threshold: 180_000 }) {
         { kind: 'five_hour', percentUsed: 34, resetsAt: RESETS_AT },
         { kind: 'seven_day', percentUsed: 12 },
       ],
-      cost: { usd: 1.23 },
+      cost: { usd: cost.usd },
     },
   }))
 }
@@ -174,9 +174,9 @@ test('the cache countdown turns to minutes and seconds near its end', async ($, 
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
   await $.turn.start({ text: 'hi', turnId: 't1' })
   await $.turn.complete({ turnId: 't1', answer: 'hello', durationMs: 1_000, isAborted: false, reason: 'answer', usage: USAGE })
-  const ui = await $.ui.mount(MOUNT)
+  // Mounted after the long wait: a mounted pane redraws on every beat of it.
   await clock.advance(51 * 60_000)
-  await ui.redraw()
+  const ui = await $.ui.mount(MOUNT)
   expect(await ui.find({ type: 'Text', text: /cache 09:00/ })).toBeDefined()
   await clock.advance(10 * 60_000)
   await ui.redraw()
@@ -483,5 +483,60 @@ test("USAGE lists the turn's tasks with what they spent, unfolds a task to its a
   await ui.press({ key: 'turn-t1' })
   await ui.redraw()
   expect(await ui.find({ key: 'task-t1-0' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test("REPORTING carries the project's tally from earlier sessions and adds this one's turns, time and cost", async ($, on) => {
+  mock.clock(on, { now: START })
+  const cost = { usd: 1.23 }
+  const earlier = {
+    since: START - 3 * 24 * 3_600_000,
+    sessions: 3,
+    days: 2,
+    turns: 10,
+    timeMs: 3_600_000,
+    costUsd: 5,
+    usage: { input: 0, output: 1000, cacheRead: 0, cacheWrite: 0 },
+    agentTokens: 0,
+    toolCalls: 20,
+    agents: 2,
+    today: { day: '2000-01-01', turns: 4, timeMs: 1000, costUsd: 2 },
+  }
+  world(on, undefined, { 'report:/work': earlier }, cost)
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(MOUNT)
+  // What the store held shows at once; this session is the fourth, on a third day.
+  expect(await ui.find({ key: 'sec-reporting' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\$5\.00 · 1h 00m$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ · 10 turns · avg 6:00$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ · 4 sessions · 3 days$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ · 0s · 0 turns$/ })).toBeDefined()
+
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  cost.usd = 2.23
+  await $.turn.complete({ turnId: 't1', answer: 'hello', durationMs: 120_000, isAborted: false, reason: 'answer', usage: USAGE })
+  await ui.redraw()
+  // The turn's two minutes, its 54k tokens and the dollar the session's cost reading rose by.
+  expect(await ui.find({ type: 'Text', text: /^\$6\.00 · 1h 02m$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ · 11 turns · avg 5:38$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ · \$0\.55\/turn$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^55k$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ · 2m · 1 turn$/ })).toBeDefined()
+
+  // Folded, the header still says what the project has come to.
+  await ui.press({ key: 'sec-reporting' })
+  await ui.redraw()
+  expect(await ui.find({ type: 'Text', text: /^total time/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^\$6\.00 · 1h 02m$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a project the pane opens in for the first time starts its report from now', async ($, on) => {
+  mock.clock(on, { now: START })
+  world(on)
+  await $.session.start({ cwd: '/fresh', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(MOUNT)
+  expect(await ui.find({ type: 'Text', text: /^\$0\.00 · 0s$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ · 1 session · 1 day$/ })).toBeDefined()
   await ui.unmount()
 })

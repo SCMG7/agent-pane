@@ -1,7 +1,7 @@
 {
   "name": "agent-pane",
-  "version": "0.3.0",
-  "description": "An IDE-style side pane for Claude Code: the agent's avatar and live activity, turn time with an estimate, context, a usage ledger of each turn's tasks and subagents with their tokens and cost (plus ccusage's five-hour block), limits, the prompt-cache countdown and subagents, in collapsible sections.",
+  "version": "0.4.0",
+  "description": "An IDE-style side pane for Claude Code: the agent's avatar and live activity, turn time with an estimate, context, a usage ledger of each turn's tasks and subagents with their tokens and cost (plus ccusage's five-hour block), limits, a per-project report of total time, cost and tokens across sessions, the prompt-cache countdown and subagents, in collapsible sections.",
   "author": {
     "name": "martyg"
   },

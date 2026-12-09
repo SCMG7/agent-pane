@@ -1,12 +1,13 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { AgentRow, AgentSpend, Ccusage, History, Limit, Meter, Panel, Phase, Place, Plan, Pulse, SectionId, Spend, TaskItem, TaskSpend, ToolRow, Turn, TurnSpend, Usage, UsageView } from '../types'
+import type { AgentRow, AgentSpend, Ccusage, Delta, History, Limit, Meter, Panel, Phase, Place, Plan, ProjectReport, Pulse, Report, SectionId, Spend, TaskItem, TaskSpend, ToolRow, Turn, TurnSpend, Usage, UsageView } from '../types'
 import type { FeedProps, FeedRow, FeedSeg } from './feed'
-import { fmtAge, fmtClock, fmtDur, fmtK, fmtSecs, fmtUsd, median, modelName, oneLine, pace, pad2, plural, spark } from './format'
+import { fmtAge, fmtClock, fmtDay, fmtDur, fmtK, fmtSecs, fmtSpan, fmtUsd, median, modelName, oneLine, pace, pad2, plural, spark } from './format'
 import { banner, clawd, crab } from './pixel'
 import type { Eyes } from './pixel'
 import { clip, JUDGE_RULES, judgePrompt, parseDone, parsePlan, SUMMARY_RULES, summaryPrompt } from './plan'
+import { costNow, isEmpty, merge, NO_DELTA, parseReport, reportKey, reportTokens, restored, todayOf } from './report'
 import {
   add,
   addAgent,
@@ -72,7 +73,12 @@ const SHOW_PAST_TURNS = 3
 const BURN_HIGH = 1000
 const BURN_MODERATE = 500
 
-const SECTIONS: readonly SectionId[] = ['task', 'turn', 'context', 'usage', 'limits', 'agents', 'activity']
+/** Tries at a versioned write of the project's tally before the delta waits for the next one. */
+const REPORT_TRIES = 5
+/** Lines under REPORTING. */
+const REPORT_ROWS = 6
+
+const SECTIONS: readonly SectionId[] = ['task', 'turn', 'context', 'usage', 'limits', 'reporting', 'agents', 'activity']
 const isSection = (v: unknown): v is SectionId => typeof v === 'string' && (SECTIONS as readonly string[]).includes(v)
 
 const IDLE: Turn = {
@@ -109,6 +115,7 @@ const NO_PLAN: Plan = { turnId: null, summary: '', items: [], status: 'none', ch
 const NO_CCUSAGE: Ccusage = { at: null, status: 'off', version: null, path: '', block: null, today: null, error: null }
 const NO_SPEND: Spend = { turns: [], ccusage: NO_CCUSAGE }
 const NO_VIEW: UsageView = { openTurns: [], openTasks: [] }
+const NO_REPORT: Report = { cwd: '', project: null, pending: NO_DELTA, baseUsd: null, isCounted: false }
 
 const turn = atom({ plugin: 'agent-pane', key: 'turn' } as const, IDLE)
 const history = atom({ plugin: 'agent-pane', key: 'history' } as const, NO_HISTORY)
@@ -121,6 +128,7 @@ const place = atom({ plugin: 'agent-pane', key: 'place' } as const, { cwd: '' } 
 const plan = atom({ plugin: 'agent-pane', key: 'plan' } as const, NO_PLAN)
 const spend = atom({ plugin: 'agent-pane', key: 'spend' } as const, NO_SPEND)
 const usageView = atom({ plugin: 'agent-pane', key: 'usageView' } as const, NO_VIEW)
+const report = atom({ plugin: 'agent-pane', key: 'report' } as const, NO_REPORT)
 
 // Module scope: set again by register() and session.start on every (re)load.
 let glyphs: Glyphs = PLAIN
@@ -424,6 +432,69 @@ async function toggleTask($: EngineInterface, key: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// The report: the project's tally over every session, kept in the store
+// ---------------------------------------------------------------------------
+
+/** Something this session adds to the project's tally; it waits in state for the next write. */
+const tally = ($: EngineInterface, fn: (d: Delta) => Delta): Promise<Report | undefined> =>
+  quiet(update($, report, r => ({ ...r, pending: fn(r.pending) })))
+
+/**
+ * Writes what the session gathered into the project's tally and reads the tally
+ * back, so sessions open in the same project add up; never throws. A write that
+ * does not land leaves the delta waiting for the next one.
+ */
+async function syncReport($: EngineInterface): Promise<void> {
+  const box: { taken: Report | null } = { taken: null }
+  try {
+    const m = await read($, meter)
+    await update($, report, r => {
+      box.taken = r
+      return { ...r, pending: NO_DELTA, baseUsd: m.usd ?? r.baseUsd }
+    })
+    const taken = box.taken
+    if (taken === null || taken.cwd === '') {
+      if (taken !== null) await update($, report, r => ({ ...r, pending: restored(r.pending, taken.pending, costNow(taken.pending, m.usd, taken.baseUsd)) }))
+      return
+    }
+    const delta = taken.pending
+    const cost = costNow(delta, m.usd, taken.baseUsd)
+    const key = reportKey(taken.cwd)
+    const now = await $.clock.now()
+    let landed: ProjectReport | null = null
+    let isWritten = false
+    try {
+      for (let i = 0; i < REPORT_TRIES && !isWritten; i++) {
+        const held = await $.store.get(key, { isVersioned: true })
+        const stored = parseReport(held.value)
+        if (isEmpty(delta, cost)) {
+          landed = stored
+          isWritten = true
+          break
+        }
+        const next = merge(stored, delta, cost, now)
+        const { isSet } = await $.store.set(key, next, { ifVersion: held.version })
+        if (isSet) {
+          landed = next
+          isWritten = true
+        }
+      }
+    } catch {
+      isWritten = false
+    }
+    await update($, report, r =>
+      r.cwd !== taken.cwd
+        ? r
+        : isWritten
+          ? { ...r, project: landed }
+          : { ...r, pending: restored(r.pending, delta, cost) },
+    )
+  } catch {
+    // the tally stays as it was
+  }
+}
+
+// ---------------------------------------------------------------------------
 // The task list: a small model reads the prompt, then checks tasks off
 // ---------------------------------------------------------------------------
 
@@ -551,7 +622,7 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: COMMAND,
-      description: 'Show the agent pane; args: compact | expand | close | reset',
+      description: 'Show the agent pane; args: compact | expand | close | reset | reset-report',
     })
 
     // A turn, tool or agent left running by a reload mid-way is over by now.
@@ -584,6 +655,19 @@ export const register: Register = (on, options) => {
     await refreshMeter($)
     feedBroken = false
 
+    // The project's tally: this session counts once, and its cost from here on.
+    const usdNow = (await read($, meter)).usd
+    await update($, report, (r): Report => {
+      const here = r.cwd === e.cwd ? r : { ...r, cwd: e.cwd, project: null }
+      return {
+        ...here,
+        baseUsd: here.baseUsd ?? usdNow,
+        isCounted: true,
+        pending: here.isCounted ? here.pending : { ...here.pending, sessions: here.pending.sessions + 1 },
+      }
+    })
+    await syncReport($)
+
     if (glyphSetting === 'auto') glyphs = (await hasNerdFont($)) ? NERD : PLAIN
 
     if (openAtStart) {
@@ -612,6 +696,17 @@ export const register: Register = (on, options) => {
   // /cd, a worktree move or the host's directory change: the banner follows.
   on('classic.CwdChanged', async ($, e, next) => {
     await quiet(update($, place, (): Place => ({ cwd: e.new_cwd })))
+    // What was gathered so far belongs to the project just left; the tally shown is the new one's.
+    await syncReport($)
+    await quiet(update($, report, (r): Report => (r.cwd === e.new_cwd ? r : { ...r, cwd: e.new_cwd, project: null })))
+    await syncReport($)
+    return next(e)
+  })
+
+  // The last word of a session: what a background agent or a late reading added since the last turn.
+  on('session.end', async ($, e, next) => {
+    await refreshMeter($)
+    await syncReport($)
     return next(e)
   })
 
@@ -633,6 +728,16 @@ export const register: Register = (on, options) => {
       await update($, meter, m => ({ ...m, compactions: 0, lastCompactAt: null }))
       await update($, spend, s => ({ ...NO_SPEND, ccusage: s.ccusage }))
       return { text: 'Agent pane history cleared.' }
+    }
+    if (arg === 'reset-report') {
+      // The project's tally starts over from now, this session its first.
+      await refreshMeter($)
+      const usd = (await read($, meter)).usd
+      const r = await read($, report)
+      if (r.cwd !== '') await $.store.delete(reportKey(r.cwd)).catch(() => undefined)
+      await update($, report, (cur): Report => ({ ...cur, project: null, baseUsd: usd, pending: { ...NO_DELTA, sessions: 1 } }))
+      await syncReport($)
+      return { text: `Report for ${baseName(r.cwd)} starts over from now.` }
     }
     const isPlaced = await showPane($)
     await refreshMeter($)
@@ -716,6 +821,7 @@ export const register: Register = (on, options) => {
             turns: updateAgent(s.turns, agentId, a => ({ ...a, tokens: a.tokens + sumModel(u), costUsd: a.costUsd + costOf(model, u, true) })),
           })),
         )
+        await tally($, d => ({ ...d, agentTokens: d.agentTokens + sumModel(u), estUsd: d.estUsd + costOf(model, u, true) }))
       }
       return result
     }
@@ -761,6 +867,7 @@ export const register: Register = (on, options) => {
         }))
         const stepModel = u.model ?? e.model
         await onLiveTurn($, t => addStep(t, got, costOf(stepModel, u, true)))
+        await tally($, d => ({ ...d, estUsd: d.estUsd + costOf(stepModel, u, true) }))
       }
       yield chunk
     }
@@ -781,6 +888,7 @@ export const register: Register = (on, options) => {
     await quiet(update($, tools, list => [...list, row].slice(-KEEP_TOOLS)))
     await quiet(update($, turn, (t): Turn => ({ ...t, toolCalls: t.toolCalls + 1, phase: 'tool', detail: activity(tool, detail) })))
     await onLiveTurn($, t => addTool(t, tag(tool)))
+    await tally($, d => ({ ...d, toolCalls: d.toolCalls + 1 }))
 
     let isError = true
     try {
@@ -823,6 +931,7 @@ export const register: Register = (on, options) => {
     }
     await quiet(update($, agents, list => [...list.filter(a => a.id !== row.id), row].slice(-KEEP_AGENTS)))
     await onLiveTurn($, t => addAgent(t, { id: row.id, type: row.type, description: row.description, tokens: 0, costUsd: 0, state: 'running' }))
+    await tally($, d => ({ ...d, agents: d.agents + 1 }))
     await quiet(update($, pulse, p => ({ now, tick: p.tick + 1 })))
     return started
   })
@@ -831,6 +940,12 @@ export const register: Register = (on, options) => {
     const now = await $.clock.now()
     if (e.agentId !== undefined) {
       const agentId = e.agentId
+      // A run whose steps went unseen reaches the project's tally by the turn's own sum.
+      const seen = (await read($, agents)).find(a => a.id === agentId)
+      if (seen !== undefined && seen.steps === 0 && e.usage) {
+        const unseen = e.usage
+        await tally($, d => ({ ...d, agentTokens: d.agentTokens + sumModel(unseen), estUsd: d.estUsd + costOf(unseen.model || seen.model, unseen, false) }))
+      }
       await quiet(
         update($, agents, list =>
           list.map((a): AgentRow => {
@@ -910,6 +1025,10 @@ export const register: Register = (on, options) => {
         return { ...counted, endedAt: now, outcome: e.reason === 'answer' ? 'answer' : e.reason === 'aborted' ? 'aborted' : 'error' }
       }),
     }))
+    // The turn joins the project's tally: its length, its tokens, and the cost reading since the last write.
+    const unseenCost = ended && before.steps === 0 ? costOf(ended.model ?? '', ended, false) : 0
+    await tally($, d => ({ ...d, turns: d.turns + 1, timeMs: d.timeMs + e.durationMs, usage: add(d.usage, spent), estUsd: d.estUsd + unseenCost }))
+    await syncReport($)
     await update($, pulse, p => ({ now, tick: p.tick + 1 }))
     // The answer is the last word on which tasks got done.
     if (e.reason === 'answer') void maybeJudge($, e.turnId, String(e.answer ?? '').trim() || '(no text)')
@@ -945,7 +1064,7 @@ export const register: Register = (on, options) => {
     const { Box, Text, Button } = ui
     const Client = 'Client' in ui && !feedBroken ? ui.Client : null
     const Raster = 'Raster' in ui ? ui.Raster : null
-    const [t, hist, list, agentList, p, m, pn, pl, tk, sp, view] = await Promise.all([
+    const [t, hist, list, agentList, p, m, pn, pl, tk, sp, view, rp] = await Promise.all([
       read($, turn),
       read($, history),
       read($, tools),
@@ -957,6 +1076,7 @@ export const register: Register = (on, options) => {
       read($, plan),
       read($, spend),
       read($, usageView),
+      read($, report),
     ])
 
     const pal = pn.isLight ? LIGHT : DARK
@@ -1441,6 +1561,7 @@ export const register: Register = (on, options) => {
       context: 2,
       usage: usageLines.length,
       limits: Math.max(1, m.limits.length),
+      reporting: REPORT_ROWS,
       agents: agentRows,
       activity: 0,
     }
@@ -1493,6 +1614,28 @@ export const register: Register = (on, options) => {
         )
       })
     }
+
+    // -- REPORTING: the project's tally over every session, this one's part live --
+
+    const livePart: Delta = isRunning ? { ...rp.pending, turns: rp.pending.turns + 1, timeMs: rp.pending.timeMs + elapsed } : rp.pending
+    const tallied = merge(rp.project, livePart, costNow(rp.pending, m.usd, rp.baseUsd), now)
+    const day = todayOf(tallied, now)
+    const reportingRight = `${fmtUsd(tallied.costUsd)} · ${fmtSpan(tallied.timeMs)}`
+    const reportRow = (name: string, value: string, rest: string) => (
+      <Text wrap="truncate-end">
+        <Text color={pal.muted}>{name.padEnd(12)}</Text>
+        <Text bold>{value}</Text>
+        {rest !== '' && <Text color={pal.muted}>{` · ${rest}`}</Text>}
+      </Text>
+    )
+    const reportingBody = (): RenderElement[] => [
+      reportRow('total time', fmtSpan(tallied.timeMs), `${plural(tallied.turns, 'turn')}${tallied.turns > 0 ? ` · avg ${fmtDur(tallied.timeMs / tallied.turns)}` : ''}`),
+      reportRow('total cost', fmtUsd(tallied.costUsd), tallied.turns > 0 ? `${fmtUsd(tallied.costUsd / tallied.turns)}/turn` : ''),
+      reportRow('tokens', fmtK(reportTokens(tallied)), `${fmtK(tallied.usage.output)} out${tallied.agentTokens > 0 ? ` · ${fmtK(tallied.agentTokens)} by agents` : ''}`),
+      reportRow('tool calls', String(tallied.toolCalls), plural(tallied.agents, 'agent')),
+      reportRow('today', fmtUsd(day.costUsd), `${fmtSpan(day.timeMs)} · ${plural(day.turns, 'turn')}`),
+      reportRow('since', fmtDay(tallied.since, now), `${plural(Math.max(1, tallied.sessions), 'session')} · ${plural(Math.max(1, tallied.days), 'day')}`),
+    ]
 
     // -- AGENTS: the cards, then a crab card per run -------------------------
 
@@ -1679,6 +1822,7 @@ export const register: Register = (on, options) => {
         {section('context', 'CONTEXT', contextRight, contextBody)}
         {section('usage', 'USAGE', usageRight, usageBody)}
         {section('limits', 'LIMITS', limitsRight, limitsBody)}
+        {section('reporting', 'REPORTING', reportingRight, reportingBody)}
         {agentList.length > 0 && section('agents', 'AGENTS', agentsRight, agentsBody)}
         {section('activity', 'ACTIVITY', activityRight, activityBody)}
 

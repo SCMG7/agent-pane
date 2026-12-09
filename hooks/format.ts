@@ -23,6 +23,23 @@ export const fmtAge = (ms: number): string => {
   return `${d}d ${h % 24}h`
 }
 
+/** `45s`, `12m`, `1h 12m`, `76h 05m`: a sum of working time, in hours however long. */
+export const fmtSpan = (ms: number): string => {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${pad2(m % 60)}m`
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** `Dec 10` on the local calendar, with the year when it is not `now`'s. */
+export const fmtDay = (ms: number, now: number): string => {
+  const d = new Date(ms)
+  const year = d.getFullYear() === new Date(now).getFullYear() ? '' : `, ${d.getFullYear()}`
+  return `${MONTHS[d.getMonth()] ?? ''} ${d.getDate()}${year}`
+}
+
 /** `mm:ss`, for a countdown under an hour. */
 export const fmtClock = (ms: number): string => {
   const s = Math.max(0, Math.floor(ms / 1000))
